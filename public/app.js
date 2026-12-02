@@ -2923,6 +2923,53 @@ async function saveManualRecord(e) {
   } catch (err) { toast(err.message, 'err', 5000); }
 }
 
+// 分享图里的大数字：复用界面的 57 段矢量数据，按目标字高缩放后画进 canvas。
+// 未点亮的段用低透明度底纹（和界面同一套「没显示部分的框架」），颜色跟随分享卡主文字色。
+function drawLcdNumber(ctx, value, x, baselineY, cellH, colors = {}) {
+  const data = window.LCD_SEGMENTS;
+  const text = String(value);
+  const lit = colors.lit || '#ffffff';
+  const ghost = colors.ghost || lit;
+  const ghostAlpha = colors.ghostAlpha == null ? 0.1 : colors.ghostAlpha;
+  if (!data || !data.ids || !data.paths || !data.glyphs) {
+    // 拿不到段数据就退回等宽文字，保证分享图不会白板
+    ctx.save();
+    ctx.fillStyle = lit;
+    ctx.font = `${Math.round(cellH * 1.15)}px Consolas, monospace`;
+    ctx.fillText(text, x, baselineY);
+    ctx.restore();
+    return x + cellH * 0.62 * text.length;
+  }
+  const box = String(data.viewBox || '0 0 2070 3227').split(/\s+/).map(Number);
+  const vbX = box[0] || 0;
+  const vbY = box[1] || 0;
+  const vbW = box[2] || 2070;
+  const vbH = box[3] || 3227;
+  const scale = cellH / vbH;
+  const cellW = vbW * scale;
+  const gap = cellW * (0.0455 / 0.296);   // 与界面一致的格间距
+  const paths = new Map();
+  for (const id of data.ids) paths.set(id, new Path2D(data.paths[id]));
+  let cursor = x;
+  for (const ch of text) {
+    const on = new Set(data.glyphs[ch] || []);
+    ctx.save();
+    ctx.translate(cursor - vbX * scale, baselineY - cellH - vbY * scale);
+    ctx.scale(scale, scale);
+    ctx.save();
+    ctx.fillStyle = ghost;
+    ctx.globalAlpha = ghostAlpha;
+    ctx.shadowColor = 'transparent';
+    for (const id of data.ids) if (!on.has(id)) ctx.fill(paths.get(id));
+    ctx.restore();
+    ctx.fillStyle = lit;
+    for (const id of data.ids) if (on.has(id)) ctx.fill(paths.get(id));
+    ctx.restore();
+    cursor += cellW + gap;
+  }
+  return cursor - gap;
+}
+
 async function drawShareCard() {
   const d = state.dashboard;
   if (!d) throw new Error('还没有可分享的数据');
@@ -3041,8 +3088,17 @@ async function drawShareCard() {
     ctx.shadowColor = 'rgba(57,50,34,0.18)'; ctx.shadowBlur = 10; ctx.shadowOffsetY = 3;
   }
   ctx.fillStyle = muted; ctx.font = font(18, 500); ctx.fillText('总共消耗（估测）', pad, 372);
-  ctx.fillStyle = text; ctx.font = font(124, 700); ctx.fillText(fmt(spent), pad, 492);
-  ctx.fillStyle = themed ? signal : accent; ctx.font = font(22, 600); ctx.fillText(currency.unit, pad + 10, 530);
+  // 数码管不走千分位：段码里的逗号是一坨方块，读起来反而更乱（界面 Hero 同样不带分隔）
+  const spentText = String(Math.round(spent));
+  const lcdBaseline = 508;
+  const lcdEnd = drawLcdNumber(ctx, spentText, pad, lcdBaseline, 98, {
+    lit: text,
+    ghost: text,
+    // 深色卡上段纹会压住数字，透明度比界面再低一点；浅色卡反过来要更实一点
+    ghostAlpha: themed && scheme === 'light' ? 0.1 : 0.065,
+  });
+  ctx.fillStyle = themed ? signal : accent; ctx.font = font(22, 600);
+  ctx.fillText(currency.unit, (lcdEnd || pad) + 16, lcdBaseline - 12);
   ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
 
   const cardY = 596, cardW = 490, cardH = 142, gap = 20;
